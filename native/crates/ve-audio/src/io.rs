@@ -18,6 +18,8 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
+use crate::debuglog;
+
 use anyhow::{anyhow, Result};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{BufferSize, SampleFormat, StreamConfig, SupportedBufferSize};
@@ -48,6 +50,7 @@ struct WorkerExit {
 impl Drop for WorkerExit {
     fn drop(&mut self) {
         if !self.stop.load(Ordering::Acquire) {
+            debuglog::log("WORKER-EXIT drop while not stopped -> failed=true (unexpected DSP/output worker exit)");
             self.failed.store(true, Ordering::Release);
         }
     }
@@ -249,6 +252,7 @@ impl Capture {
                 },
                 move |stream_error| {
                     // Keep the device's own text; a bool alone is undiagnosable.
+                    debuglog::log(&format!("CAPTURE-STREAM-ERROR: {stream_error}"));
                     if let Ok(mut slot) = capture_failure.lock() {
                         slot.get_or_insert_with(|| stream_error.to_string());
                     }
@@ -435,7 +439,10 @@ impl AudioIo {
                         });
                     }
                 },
-                move |_| {
+                move |err| {
+                    debuglog::log(&format!(
+                        "OUTPUT-STREAM-CALLBACK-ERROR: {err} (failed=true, engine will report native_health)"
+                    ));
                     callback_failed.store(true, Ordering::Release);
                 },
                 None,

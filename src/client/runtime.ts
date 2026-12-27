@@ -24,6 +24,8 @@ export function runtimeEnvironment(env: NodeJS.ProcessEnv = process.env): NodeJS
     "PULSE_SERVER",
     "PIPEWIRE_REMOTE",
     "PIPEWIRE_RUNTIME_DIR",
+    // Opt-in engine debug log (see native/runtime/src/debuglog.rs), not server auth.
+    "CONVERSE_DEBUG_LOG",
     "TMPDIR",
     "TEMP",
     "TMP",
