@@ -40,9 +40,12 @@ const POLL_INTERVAL: Duration = Duration::from_millis(1);
 const OUTPUT_QUEUE_SECS: usize = 30;
 
 /// Capacity of the device-side queue when the device rate differs from `target_out_rate`.
-/// This one *is* a latency knob (the worker keeps it topped up). 200 ms: wide enough to
-/// survive scheduler/inference stalls without an ALSA underrun, negligible for speech UX.
-const DEVICE_QUEUE_MS: usize = 200;
+/// This one *is* a latency knob (the worker keeps it topped up), but capacity is the only
+/// cost: playback starts as soon as data arrives (nothing waits for a full queue) and
+/// barge-in flushes by generation, so 500 ms of stall headroom is free. Observed on a
+/// 4-core Fedora Linux machine under heavy CPU load: stalls at a ~45 s cadence, several
+/// over 200 ms.
+const DEVICE_QUEUE_MS: usize = 500;
 
 struct WorkerExit {
     stop: Arc<AtomicBool>,
