@@ -1,10 +1,19 @@
 import assert from "node:assert/strict";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { EventEmitter } from "node:events";
-import { posix, win32 } from "node:path";
+import { join, posix, win32 } from "node:path";
+import { tmpdir } from "node:os";
 import { PassThrough, Writable } from "node:stream";
 import test from "node:test";
 import { MAX_FRAME_BYTES } from "../dist/protocol.js";
-import { engineExecutable, RUNTIME_VERSION, stateDir } from "../dist/client/engine.js";
+import {
+  debugLogEnvironment,
+  debugLogPath,
+  engineExecutable,
+  RUNTIME_VERSION,
+  stateDir,
+} from "../dist/client/engine.js";
+import { parseRuntimeConfig } from "../dist/config.js";
 import {
   localSettings,
   parseEngineMessage,
@@ -559,4 +568,37 @@ test("engine frames carry validated speakers", async () => {
     { type: "prompt", turn: 1, speaker: "../x", addressed: false, text: "x" },
   ])
     assert.throws(() => parseEngineMessage(bad), /Invalid Converse frame/, JSON.stringify(bad));
+});
+
+test("debugLog config: absent, false, true, custom path, invalid", () => {
+  assert.equal(parseRuntimeConfig({}).debugLog, undefined);
+  assert.equal(parseRuntimeConfig({ debugLog: false }).debugLog, undefined);
+  assert.equal(parseRuntimeConfig({ debugLog: true }).debugLog, true);
+  assert.equal(parseRuntimeConfig({ debugLog: " /tmp/x.log " }).debugLog, "/tmp/x.log");
+  assert.throws(() => parseRuntimeConfig({ debugLog: "" }), /empty/);
+  assert.throws(() => parseRuntimeConfig({ debugLog: 42 }), /debugLog/);
+});
+
+test("debugLog path: off unless configured, default under the state folder", () => {
+  const platform = "darwin";
+  const home = "/home/me";
+  assert.equal(debugLogPath(undefined), undefined);
+  assert.equal(debugLogPath({}), undefined);
+  assert.equal(debugLogPath({ debugLog: false }), undefined);
+  assert.equal(debugLogPath({ debugLog: "/tmp/x.log" }), "/tmp/x.log");
+  assert.equal(
+    debugLogPath({ debugLog: true }, { env: {}, platform, home }),
+    stateDir({ env: {}, platform, home }) + "/logs/engine-debug.log",
+  );
+});
+
+test("debugLog env: disabled creates nothing, enabled sets the variable", () => {
+  assert.deepEqual(debugLogEnvironment(undefined), {});
+  assert.deepEqual(debugLogEnvironment({ debugLog: false }), {});
+  const dir = mkdtempSync(join(tmpdir(), "converse-debuglog-"));
+  const file = join(dir, "nested", "engine-debug.log");
+  const env = debugLogEnvironment({ debugLog: file });
+  assert.deepEqual(env, { CONVERSE_DEBUG_LOG: file });
+  assert.ok(existsSync(join(dir, "nested")));
+  rmSync(dir, { recursive: true, force: true });
 });

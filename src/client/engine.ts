@@ -16,7 +16,7 @@ import { open } from "node:fs/promises";
 import { createHash, randomUUID } from "node:crypto";
 import { homedir } from "node:os";
 import { dirname, join, posix, win32 } from "node:path";
-import { isAbsolutePath } from "../config.js";
+import { isAbsolutePath, type RuntimeConfig } from "../config.js";
 
 /** Engine installation layout version. Must match package.json. */
 export const RUNTIME_VERSION = "0.2.1";
@@ -78,6 +78,31 @@ export function stateDir(options: EngineOptions = {}): string {
           ? env.XDG_DATA_HOME
           : join(home, ".local", "share");
   return join(base, STATE_NAME);
+}
+
+/** Opt-in debug log location: true uses the state folder, a string is an exact path. */
+export function debugLogPath(
+  config: RuntimeConfig | undefined,
+  options: EngineOptions = {},
+): string | undefined {
+  const debugLog = config?.debugLog;
+  if (!debugLog) return undefined;
+  return debugLog === true ? join(stateDir(options), "logs", "engine-debug.log") : debugLog;
+}
+
+/**
+ * Engine debug-log environment. Creating the file's directory here keeps the
+ * Rust logger a plain file open; unset or false stays fully disabled and
+ * creates nothing.
+ */
+export function debugLogEnvironment(
+  config: RuntimeConfig | undefined,
+  options: EngineOptions = {},
+): Record<string, string> {
+  const path = debugLogPath(config, options);
+  if (path === undefined) return {};
+  mkdirSync(dirname(path), { recursive: true });
+  return { CONVERSE_DEBUG_LOG: path };
 }
 
 /** Deterministic engine location inside the state folder. */

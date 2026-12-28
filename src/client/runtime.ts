@@ -7,7 +7,7 @@ import {
   type HostMessage,
   type LocalSettings,
 } from "../protocol.js";
-import { RUNTIME_VERSION } from "./engine.js";
+import { debugLogEnvironment, RUNTIME_VERSION } from "./engine.js";
 
 export { RUNTIME_VERSION };
 
@@ -24,8 +24,6 @@ export function runtimeEnvironment(env: NodeJS.ProcessEnv = process.env): NodeJS
     "PULSE_SERVER",
     "PIPEWIRE_REMOTE",
     "PIPEWIRE_RUNTIME_DIR",
-    // Opt-in engine debug log (see native/runtime/src/debuglog.rs), not server auth.
-    "CONVERSE_DEBUG_LOG",
     "TMPDIR",
     "TEMP",
     "TMP",
@@ -205,7 +203,7 @@ export function startRuntime(options: RuntimeOptions): Runtime {
     : spawn(requireExecutable(options.executable), args, {
         stdio: "pipe",
         windowsHide: true,
-        env: runtimeEnvironment(),
+        env: { ...runtimeEnvironment(), ...debugLogEnvironment(options.runtime) },
       });
   let pending: Buffer[] = [];
   let pendingBytes = 0;
