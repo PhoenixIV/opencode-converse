@@ -19,8 +19,8 @@ export interface RuntimeConfig {
   readonly endpointing?: Endpointing;
   readonly acknowledgement?: Acknowledgement;
   readonly echoCancellation?: EchoCancellation;
-  /** Opt-in engine debug log: true uses the state folder, a string is an exact path. */
-  readonly debugLog?: boolean | string;
+  /** Opt-in engine debug log under the state folder. */
+  readonly debugLog?: boolean;
   readonly agentChat?: AgentChat;
   readonly wakeWord?: string;
   readonly wakeTimeoutSeconds?: number;
@@ -178,15 +178,10 @@ function threadOption(value: unknown, name: string): number | undefined {
   return value as number;
 }
 
-function debugLogOption(value: unknown): boolean | string | undefined {
+function debugLogOption(value: unknown): boolean | undefined {
   if (value === undefined || value === null || value === false) return undefined;
   if (value === true) return true;
-  if (typeof value === "string") {
-    const path = value.trim();
-    if (!path) throw new Error("debugLog must not be an empty string");
-    return path;
-  }
-  throw new Error("debugLog must be true, false, or a file path");
+  throw new Error("debugLog must be true or false");
 }
 
 function endpointingOption(value: unknown): Endpointing | undefined {

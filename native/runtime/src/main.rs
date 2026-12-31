@@ -363,7 +363,7 @@ impl Backend {
         }
         true
     }
-    /// Debug-branch breadcrumb: why `healthy()` is (or is not) true.
+    /// Diagnostic detail explaining why `healthy()` is false.
     fn health_reason(&self) -> String {
         #[cfg(feature = "native-audio")]
         if let Some(audio) = &self.audio {
@@ -639,11 +639,11 @@ fn models_status(json: bool) -> i32 {
 }
 
 fn main() {
-    // Persist death-path context to a file because the JS host discards our
-    // stderr; strictly opt-in via CONVERSE_DEBUG_LOG.
+    // Persist failure diagnostics to <state>/logs/engine-debug.log when
+    // CONVERSE_DEBUG_LOG is enabled; the JS host discards engine stderr.
     debuglog::init();
     #[cfg(feature = "native-audio")]
-    ve_audio::debuglog::init(); // separate logger in the ve-audio crate: without this its callback-error lines are silently dropped
+    ve_audio::debuglog::set_sink(debuglog::log_audio);
     debuglog::install_panic_hook();
     let args: Vec<_> = std::env::args().skip(1).collect();
     let a: Vec<&str> = args.iter().map(String::as_str).collect();

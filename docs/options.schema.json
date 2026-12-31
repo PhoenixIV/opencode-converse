@@ -76,9 +76,9 @@
       "description": "on: subtract the engine's own playback from the microphone (WebRTC AEC3) so you can interrupt on speakers; barge-in then needs far less confirmation. off: no echo cancellation and a conservative barge-in guard (about 0.5 s of clear speech); use headphones."
     },
     "debugLog": {
-      "type": ["boolean", "string"],
+      "type": "boolean",
       "default": false,
-      "description": "Write the engine's opt-in debug log for diagnosing engine failures. true: <state folder>/logs/engine-debug.log. String: that exact file path. Unset or false: fully disabled, no file is ever created."
+      "description": "Write the engine's opt-in diagnostic log to <state folder>/logs/engine-debug.log (capped at 4 MiB). Unset or false: fully disabled, no file is created."
     },
     "agentChat": {
       "enum": ["on", "off"],

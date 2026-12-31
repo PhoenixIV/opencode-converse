@@ -324,7 +324,6 @@ fn send(tx: &SyncSender<Input>, event: Input, health: &AtomicBool) -> anyhow::Re
     Ok(())
 }
 
-/// Debug-branch breadcrumb: which event kind overflowed the shared queue.
 fn input_label(event: &Input) -> &'static str {
     match event {
         Input::Host(_) => "host",
@@ -1071,7 +1070,7 @@ impl Backend {
                 .is_ok_and(|state| state.audio.as_ref().is_none_or(|a| !a.failed()))
     }
 
-    /// Debug-branch breadcrumb: explain exactly which death condition is active.
+    /// Diagnostic detail explaining which unhealthy condition is active.
     pub fn health_reason(&self) -> String {
         if self.health.load(Ordering::Acquire) {
             let mut reasons = vec!["worker-health-flag".to_string()];

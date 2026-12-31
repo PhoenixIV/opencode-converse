@@ -80,29 +80,23 @@ export function stateDir(options: EngineOptions = {}): string {
   return join(base, STATE_NAME);
 }
 
-/** Opt-in debug log location: true uses the state folder, a string is an exact path. */
+/** Deterministic opt-in debug log location inside the state folder. */
 export function debugLogPath(
   config: RuntimeConfig | undefined,
   options: EngineOptions = {},
 ): string | undefined {
-  const debugLog = config?.debugLog;
-  if (!debugLog) return undefined;
-  return debugLog === true ? join(stateDir(options), "logs", "engine-debug.log") : debugLog;
+  if (config?.debugLog !== true) return undefined;
+  const platform = options.platform ?? process.platform;
+  const { join } = platformPath(platform);
+  return join(stateDir(options), "logs", "engine-debug.log");
 }
 
 /**
- * Engine debug-log environment. Creating the file's directory here keeps the
- * Rust logger a plain file open; unset or false stays fully disabled and
- * creates nothing.
+ * Engine debug-log environment toggle. The engine always resolves the fixed
+ * state-folder path itself so server config can never choose a client path.
  */
-export function debugLogEnvironment(
-  config: RuntimeConfig | undefined,
-  options: EngineOptions = {},
-): Record<string, string> {
-  const path = debugLogPath(config, options);
-  if (path === undefined) return {};
-  mkdirSync(dirname(path), { recursive: true });
-  return { CONVERSE_DEBUG_LOG: path };
+export function debugLogEnvironment(config: RuntimeConfig | undefined): Record<string, string> {
+  return config?.debugLog === true ? { CONVERSE_DEBUG_LOG: "1" } : {};
 }
 
 /** Deterministic engine location inside the state folder. */

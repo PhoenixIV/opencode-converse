@@ -1,47 +1,33 @@
-//! Opt-in breadcrumb logger (see the runtime crate's debuglog for rationale).
-//! Enabled only by `CONVERSE_DEBUG_LOG`; when unset, no file is created and
-//! `log` is a no-op.
+//! Shared opt-in diagnostic sink for `ve-audio`.
+//!
+//! The runtime registers a single non-blocking sink at startup when debug
+//! logging is enabled; when unset, `log` is a no-op with zero allocation.
 
-use std::io::Write;
-use std::path::PathBuf;
-use std::sync::{Mutex, OnceLock};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::OnceLock;
 
-static LOG: OnceLock<Option<Mutex<std::fs::File>>> = OnceLock::new();
+static SINK: OnceLock<fn(&str)> = OnceLock::new();
 
-pub fn init() {
-    let Some(path) = std::env::var_os("CONVERSE_DEBUG_LOG").map(PathBuf::from) else {
-        let _ = LOG.set(None);
-        return;
-    };
-    let file = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&path)
-        .ok();
-    let _ = LOG.set(file.map(Mutex::new));
-    log(&format!(
-        "=== ve-audio debuglog initialized (pid {}) ===",
-        std::process::id()
-    ));
+pub fn set_sink(sink: fn(&str)) {
+    let _ = SINK.set(sink);
 }
 
+#[inline]
+pub fn enabled() -> bool {
+    SINK.get().is_some()
+}
+
+#[inline]
 pub fn log(line: &str) {
-    let Some(file) = LOG.get().and_then(|slot| slot.as_ref()) else {
-        return;
+    if let Some(sink) = SINK.get() {
+        sink(line);
+    }
+}
+
+#[macro_export]
+macro_rules! vdebug {
+    ($($arg:tt)*) => {
+        if $crate::debuglog::enabled() {
+            $crate::debuglog::log(&format!($($arg)*));
+        }
     };
-    let Ok(mut handle) = file.lock() else {
-        return;
-    };
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default();
-    let _ = writeln!(
-        handle,
-        "{}.{:0>3} [ve-audio] {}",
-        now.as_secs(),
-        now.subsec_millis(),
-        line
-    );
-    let _ = handle.flush();
 }

@@ -243,11 +243,11 @@ in the state folder:
 
 ## Debug logging
 
-`debugLog` turns on the engine's opt-in breadcrumb log, which records panics, fatal
+`debugLog` turns on the engine's opt-in diagnostic log, which records panics, fatal
 errors, worker exits, and audio stream errors — the engine's stderr is otherwise
-discarded, so this log is the only way to see why an engine side failure happened.
-`true` writes to `<state folder>/logs/engine-debug.log`; a string is used as that
-exact file path. Unset or `false` means fully disabled: no file is ever created.
+discarded, so this log is the only way to see why an engine-side failure happened.
+Set `debugLog: true` to write to `<state folder>/logs/engine-debug.log` (capped at
+4 MiB). Unset or `false` means fully disabled: no file is ever created.
 The log contains no credentials and no conversation audio or transcripts; it
 records process lifecycles, sizes, timings, and error codes. Delete the file when
 you are done with it.

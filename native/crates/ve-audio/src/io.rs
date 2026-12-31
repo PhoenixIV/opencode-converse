@@ -190,27 +190,60 @@ fn capture_samples(
     producer: &mut rtrb::Producer<InputFrame>,
     data: &[f32],
     channels: usize,
-    generation: &mut u64,
     gap_generation: &AtomicU64,
 ) -> usize {
+    let generation = gap_generation.load(Ordering::Acquire);
     let mut accepted = 0;
     for frame in data.chunks_exact(channels) {
         let mono = frame.iter().sum::<f32>() / channels as f32;
         if producer
             .push(InputFrame {
                 sample: mono,
-                generation: *generation,
+                generation,
             })
             .is_err()
         {
-            *generation = gap_generation
-                .fetch_add(1, Ordering::Release)
-                .wrapping_add(1);
+            gap_generation.fetch_add(1, Ordering::Release);
             break;
         }
         accepted += 1;
     }
     accepted
+}
+
+fn handle_capture_error(
+    stream_error: &cpal::Error,
+    gap_generation: &AtomicU64,
+    capture_failure: &Mutex<Option<String>>,
+    capture_failed: &AtomicBool,
+) {
+    // Xruns are recoverable device hiccups, but dropped microphone samples must
+    // still publish a discontinuity so the worker resets resampler/AEC state.
+    if stream_error.kind() == cpal::ErrorKind::Xrun {
+        gap_generation.fetch_add(1, Ordering::Release);
+        crate::vdebug!("CAPTURE-XRUN-TOLERATED: {stream_error}");
+        return;
+    }
+    // Keep the device's own text; a bool alone is undiagnosable.
+    crate::vdebug!("CAPTURE-STREAM-ERROR: {stream_error}");
+    if let Ok(mut slot) = capture_failure.lock() {
+        slot.get_or_insert_with(|| stream_error.to_string());
+    }
+    capture_failed.store(true, Ordering::Release);
+}
+
+fn handle_output_error(err: &cpal::Error, underruns: &AtomicU64, callback_failed: &AtomicBool) {
+    // ALSA xruns (underrun/overrun) are recoverable: the device keeps streaming
+    // once the driver refills. Log and tolerate xruns; every other error stays fatal.
+    if err.kind() == cpal::ErrorKind::Xrun {
+        underruns.fetch_add(1, Ordering::Relaxed);
+        crate::vdebug!("OUTPUT-XRUN-TOLERATED: {err}");
+        return;
+    }
+    crate::vdebug!(
+        "OUTPUT-STREAM-CALLBACK-ERROR: {err} (failed=true, engine will report native_health)"
+    );
+    callback_failed.store(true, Ordering::Release);
 }
 
 impl Capture {
@@ -241,32 +274,20 @@ impl Capture {
             rtrb::RingBuffer::<InputFrame>::new((rate as usize / 2).max(4096));
         let gap_generation = Arc::new(AtomicU64::new(0));
         let callback_gap = gap_generation.clone();
-        let mut generation = 0;
+        let error_gap = gap_generation.clone();
         let stream = device
             .build_input_stream::<f32, _, _>(
                 chosen.config,
                 move |data: &[f32], _| {
-                    capture_samples(
-                        &mut producer,
-                        data,
-                        channels,
-                        &mut generation,
-                        &callback_gap,
-                    );
+                    capture_samples(&mut producer, data, channels, &callback_gap);
                 },
                 move |stream_error| {
-                    // Xruns are recoverable device hiccups (see output callback): log and continue.
-                    let text = stream_error.to_string();
-                    if text.contains("underrun") || text.contains("overrun") {
-                        debuglog::log(&format!("CAPTURE-XRUN-TOLERATED: {stream_error}"));
-                        return;
-                    }
-                    // Keep the device's own text; a bool alone is undiagnosable.
-                    debuglog::log(&format!("CAPTURE-STREAM-ERROR: {stream_error}"));
-                    if let Ok(mut slot) = capture_failure.lock() {
-                        slot.get_or_insert_with(|| stream_error.to_string());
-                    }
-                    capture_failed.store(true, Ordering::Release);
+                    handle_capture_error(
+                        &stream_error,
+                        &error_gap,
+                        &capture_failure,
+                        &capture_failed,
+                    );
                 },
                 None,
             )
@@ -376,6 +397,7 @@ impl AudioIo {
         let cb_queued = active_queued.clone();
         let cb_paused = paused.clone();
         let cb_underruns = underruns.clone();
+        let err_underruns = underruns.clone();
         let callback_failed = failed.clone();
         let mut last_gen = 0u64;
         let output_stream = out_dev
@@ -450,19 +472,7 @@ impl AudioIo {
                     }
                 },
                 move |err| {
-                    // ALSA xruns (underrun/overrun) are recoverable: the device keeps
-                    // streaming once the driver refills. Treating one hiccup as fatal
-                    // turned every scheduling/inference stall > queue depth into a dead
-                    // session, so xruns are logged and tolerated; everything else stays fatal.
-                    let text = err.to_string();
-                    if text.contains("underrun") || text.contains("overrun") {
-                        debuglog::log(&format!("OUTPUT-XRUN-TOLERATED: {err}"));
-                        return;
-                    }
-                    debuglog::log(&format!(
-                        "OUTPUT-STREAM-CALLBACK-ERROR: {err} (failed=true, engine will report native_health)"
-                    ));
-                    callback_failed.store(true, Ordering::Release);
+                    handle_output_error(&err, &err_underruns, &callback_failed);
                 },
                 None,
             )
@@ -1226,9 +1236,8 @@ mod tests {
         let capture_phase = phase.clone();
         let capture_actual = actual.clone();
         let capture_gaps = gaps.clone();
-        let mut generation = 0;
         assert_eq!(
-            capture_samples(&mut prod, &[0.9; 600], 1, &mut generation, &gap_generation),
+            capture_samples(&mut prod, &[0.9; 600], 1, &gap_generation),
             600
         );
         let mut first = true;
@@ -1272,7 +1281,7 @@ mod tests {
         };
         ready_rx.recv_timeout(Duration::from_secs(2)).unwrap();
         assert_eq!(
-            capture_samples(&mut prod, &[0.9; 1025], 1, &mut generation, &gap_generation),
+            capture_samples(&mut prod, &[0.9; 1025], 1, &gap_generation),
             1024,
             "fixture must really overrun the raw microphone ring"
         );
@@ -1287,7 +1296,7 @@ mod tests {
         let mut fresh = vec![0.0; 977];
         fresh[965] = -1.0;
         assert_eq!(
-            capture_samples(&mut prod, &fresh, 1, &mut generation, &gap_generation),
+            capture_samples(&mut prod, &fresh, 1, &gap_generation),
             fresh.len()
         );
         wait(|| prod.slots() == 1024);
@@ -1301,6 +1310,117 @@ mod tests {
             expected,
             "overrun spliced positive stale PCM/DSP state into the new negative impulse"
         );
+    }
+
+    #[test]
+    fn capture_xrun_publishes_gap_and_keeps_stream_healthy() {
+        let (mut prod, cons) = rtrb::RingBuffer::new(1024);
+        let stop = Arc::new(AtomicBool::new(false));
+        let failed = Arc::new(AtomicBool::new(false));
+        let failure = Arc::new(Mutex::new(None::<String>));
+        let gap_generation = Arc::new(AtomicU64::new(0));
+        let gaps = Arc::new(AtomicUsize::new(0));
+        let actual = Arc::new(Mutex::new(Vec::new()));
+        let phase = Arc::new(AtomicBool::new(false));
+        let capture_gaps = gaps.clone();
+        let capture_actual = actual.clone();
+        let capture_phase = phase.clone();
+
+        let worker = spawn_input_worker(
+            cons,
+            Box::new(move |event| match event {
+                CaptureEvent::Gap => {
+                    capture_gaps.fetch_add(1, Ordering::Release);
+                }
+                CaptureEvent::Frame(samples) => {
+                    if capture_phase.load(Ordering::Acquire) {
+                        capture_actual.lock().unwrap().extend_from_slice(samples);
+                    }
+                }
+            }),
+            48_000,
+            16_000,
+            64,
+            None,
+            gap_generation.clone(),
+            stop.clone(),
+            failed.clone(),
+            failure.clone(),
+        )
+        .unwrap();
+        let capture = Capture {
+            stream: None,
+            worker: Some(worker),
+            stop,
+            failed: failed.clone(),
+            failure: failure.clone(),
+        };
+
+        assert_eq!(
+            capture_samples(&mut prod, &[0.9; 300], 1, &gap_generation),
+            300
+        );
+        handle_capture_error(
+            &cpal::Error::new(cpal::ErrorKind::Xrun),
+            &gap_generation,
+            &failure,
+            &failed,
+        );
+        assert!(!capture.failed());
+        assert!(capture.failure().is_none());
+        assert_eq!(gap_generation.load(Ordering::Acquire), 1);
+
+        wait(|| gaps.load(Ordering::Acquire) == 1 && prod.slots() == 1024);
+        phase.store(true, Ordering::Release);
+        let mut fresh = vec![0.0; 480];
+        fresh[400] = -1.0;
+        assert_eq!(
+            capture_samples(&mut prod, &fresh, 1, &gap_generation),
+            fresh.len()
+        );
+        wait(|| prod.slots() == 1024);
+        drop(capture);
+
+        let mut rs = StreamResampler::new(48_000, 16_000).unwrap();
+        let mut expected = rs.process(&fresh);
+        expected.extend(rs.flush());
+        assert_eq!(
+            *actual.lock().unwrap(),
+            expected,
+            "post-xrun frames should be tagged with the new generation and delivered cleanly"
+        );
+    }
+
+    #[test]
+    fn non_xrun_stream_errors_remain_fatal() {
+        let gap_generation = AtomicU64::new(0);
+        let failure = Mutex::new(None);
+        let capture_failed = AtomicBool::new(false);
+        handle_capture_error(
+            &cpal::Error::new(cpal::ErrorKind::DeviceNotAvailable),
+            &gap_generation,
+            &failure,
+            &capture_failed,
+        );
+        assert!(capture_failed.load(Ordering::Acquire));
+        assert!(failure.lock().unwrap().is_some());
+
+        let underruns = AtomicU64::new(0);
+        let output_failed = AtomicBool::new(false);
+        handle_output_error(
+            &cpal::Error::new(cpal::ErrorKind::Xrun),
+            &underruns,
+            &output_failed,
+        );
+        assert!(!output_failed.load(Ordering::Acquire));
+        assert_eq!(underruns.load(Ordering::Relaxed), 1);
+
+        handle_output_error(
+            &cpal::Error::new(cpal::ErrorKind::DeviceNotAvailable),
+            &underruns,
+            &output_failed,
+        );
+        assert!(output_failed.load(Ordering::Acquire));
     }
 
     fn playback(control: Arc<PlaybackControl>) -> (AudioIo, rtrb::Consumer<OutputFrame>) {
